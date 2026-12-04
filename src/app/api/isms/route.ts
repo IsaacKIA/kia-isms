@@ -35,6 +35,16 @@ import {
   deleteStaffMember,
   clearAllStaffExceptCeo,
   clearDemoData,
+  evaluateBatchShortlistForJob,
+  bulkCreateJobMatches,
+  createWebsiteLead,
+  updateWebsiteLeadStatus,
+  convertWebsiteLeadToClient,
+  createCaseMilestone,
+  updateCaseMilestoneStatus,
+  createReferralAgent,
+  createAgentCommission,
+  payAgentCommission,
 } from '@/lib/services/isms-service';
 import { runWorkbookMigrationAnalysis } from '@/lib/migration/excel-migrator';
 import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/auth/session';
@@ -188,6 +198,36 @@ export async function POST(req: NextRequest) {
         break;
       case 'CLEAR_DEMO_DATA':
         result = await clearDemoData(actor);
+        break;
+      case 'EVALUATE_BATCH_SHORTLIST':
+        result = await evaluateBatchShortlistForJob(actor, payload);
+        break;
+      case 'BULK_CREATE_JOB_MATCHES':
+        result = await bulkCreateJobMatches(actor, payload);
+        break;
+      case 'CREATE_WEBSITE_LEAD':
+        result = await createWebsiteLead(actor, payload);
+        break;
+      case 'UPDATE_WEBSITE_LEAD_STATUS':
+        result = await updateWebsiteLeadStatus(actor, payload);
+        break;
+      case 'CONVERT_WEBSITE_LEAD':
+        result = await convertWebsiteLeadToClient(actor, payload);
+        break;
+      case 'CREATE_CASE_MILESTONE':
+        result = await createCaseMilestone(actor, payload);
+        break;
+      case 'UPDATE_CASE_MILESTONE':
+        result = await updateCaseMilestoneStatus(actor, payload);
+        break;
+      case 'CREATE_REFERRAL_AGENT':
+        result = await createReferralAgent(actor, payload);
+        break;
+      case 'CREATE_AGENT_COMMISSION':
+        result = await createAgentCommission(actor, payload);
+        break;
+      case 'PAY_AGENT_COMMISSION':
+        result = await payAgentCommission(actor, payload);
         break;
       default:
         return NextResponse.json({ ok: false, error: `Unknown action: ${action}` }, { status: 400 });

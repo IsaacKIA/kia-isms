@@ -98,13 +98,14 @@ async function initializeSchemaAndSeed(db: DatabaseAdapter): Promise<void> {
   const schemaSql = fs.readFileSync(migrationPath, 'utf-8');
   await db.exec(schemaSql);
 
-  // Idempotent schema upgrades for authentication & embedded document file uploads
+  // Idempotent schema upgrades for authentication, document uploads, website leads, milestones & commissions
   await db.exec(`
     ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS password_hash TEXT;
     ALTER TABLE client_documents ADD COLUMN IF NOT EXISTS file_name TEXT;
     ALTER TABLE client_documents ADD COLUMN IF NOT EXISTS file_mime_type TEXT;
     ALTER TABLE client_documents ADD COLUMN IF NOT EXISTS file_size_bytes INTEGER;
     ALTER TABLE client_documents ADD COLUMN IF NOT EXISTS file_data_url TEXT;
+    ALTER TABLE clients ADD COLUMN IF NOT EXISTS referral_agent_id TEXT;
   `);
 
   const existingStaff = await db.query<{ count: string }>('SELECT COUNT(*) AS count FROM staff_users');

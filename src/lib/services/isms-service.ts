@@ -432,6 +432,9 @@ export async function createServiceCase(actor: AuthenticatedActor, input: Create
     });
   }
 
+  // Auto-generate standard mandatory document checklist for this service type (Pillar 3)
+  await seedDefaultChecklistForCase(db, client.id, caseCode, input.service_type);
+
   await writeAuditLog(
     actor,
     'SERVICE_CASE_CREATED',
@@ -2262,6 +2265,10 @@ export async function getSystemState(staffId = 'STF-01') {
     auditRes,
     workflowEventsRes,
     migrationRunsRes,
+    websiteLeadsRes,
+    milestonesRes,
+    agentsRes,
+    commissionsRes,
   ] = await Promise.all([
     db.query<any>('SELECT * FROM staff_users ORDER BY reference_code ASC'),
     db.query<any>('SELECT * FROM clients ORDER BY reference_code ASC'),
@@ -2367,6 +2374,24 @@ export async function getSystemState(staffId = 'STF-01') {
     db.query<any>('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 60'),
     db.query<any>('SELECT * FROM workflow_events ORDER BY created_at DESC LIMIT 40'),
     db.query<any>('SELECT * FROM migration_runs ORDER BY created_at DESC LIMIT 10'),
+    db.query<any>('SELECT * FROM website_leads ORDER BY created_at DESC'),
+    db.query<any>(`
+      SELECT cm.*, c.full_name AS client_name, c.phone AS client_phone, sc.reference_code AS case_ref, sc.service_type, sc.destination_summary
+      FROM case_milestones cm
+      JOIN clients c ON c.id = cm.client_id
+      JOIN service_cases sc ON sc.id = cm.service_case_id
+      ORDER BY cm.due_date ASC, cm.reference_code ASC
+    `),
+    db.query<any>('SELECT * FROM referral_agents ORDER BY reference_code ASC'),
+    db.query<any>(`
+      SELECT ac.*, ra.full_name AS agent_name, ra.phone AS agent_phone, ra.reference_code AS agent_ref,
+             c.full_name AS client_name, sc.reference_code AS case_ref, sc.service_type
+      FROM agent_commissions ac
+      JOIN referral_agents ra ON ra.id = ac.agent_id
+      JOIN clients c ON c.id = ac.client_id
+      LEFT JOIN service_cases sc ON sc.id = ac.service_case_id
+      ORDER BY ac.created_at DESC
+    `),
   ]);
 
   // Enrich Clients with dynamic Age, Passport Status, and Financial Summaries
@@ -2458,6 +2483,75 @@ export async function getSystemState(staffId = 'STF-01') {
   const accountsReceivableGhs =
     trialBalance.find((a) => a.code === '1200')?.net_balance_ghs ?? 0;
 
+  // Pillar 3: Compute Real-Time Operational SLA & Bottleneck Radar
+  const nowMs = Date.now();
+  const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+  const in180DaysMs = nowMs + 180 * 86400000;
+  const in3DaysIso = new Date(nowMs + 3 * 86400000).toISOString().slice(0, 10);
+  const sevenDaysAgoMs = nowMs - 7 * 86400000;
+
+  const passportsRadar = clients
+    .filter((c) => {
+      if (!c.passport_available || !c.passport_expiry_date) return false;
+      const expMs = new Date(c.passport_expiry_date).getTime();
+      return !Number.isNaN(expMs) && expMs <= in180DaysMs;
+    })
+    .map((c) => {
+      const daysRemaining = Math.ceil(
+        (new Date(c.passport_expiry_date).getTime() - nowMs) / 86400000
+      );
+      return {
+        client_id: c.id,
+        reference_code: c.reference_code,
+        full_name: c.full_name,
+        phone: c.phone,
+        passport_number: c.passport_number,
+        passport_expiry_date: c.passport_expiry_date,
+        days_remaining: daysRemaining,
+        severity: daysRemaining <= 0 ? 'EXPIRED' : daysRemaining <= 90 ? 'CRITICAL' : 'WARNING_6MO',
+      };
+    });
+
+  const staleCases = serviceCases
+    .filter((sc) => {
+      if (['COMPLETED', 'CANCELLED'].includes(sc.case_status)) return false;
+      const updatedMs = new Date(sc.updated_at || sc.created_at).getTime();
+      const pastActionDate = sc.next_action_date && sc.next_action_date < todayIso;
+      return pastActionDate || (!Number.isNaN(updatedMs) && updatedMs < sevenDaysAgoMs);
+    })
+    .map((sc) => ({
+      case_id: sc.id,
+      reference_code: sc.reference_code,
+      client_id: sc.client_id,
+      client_name: sc.client_name,
+      client_phone: sc.client_phone,
+      service_type: sc.service_type,
+      destination_summary: sc.destination_summary,
+      workflow_stage: sc.workflow_stage,
+      assigned_staff_name: sc.assigned_staff_name,
+      next_action_date: sc.next_action_date,
+      outstanding_ghs: sc.outstanding_ghs,
+    }));
+
+  const upcomingInterviews = interviewsRes.rows.filter(
+    (i) =>
+      i.attendance_status === 'SCHEDULED' &&
+      i.interview_date >= todayIso &&
+      i.interview_date <= in3DaysIso
+  );
+
+  const enrichedMilestones = milestonesRes.rows.map((m) => {
+    const isOverdue = m.status === 'PENDING' && m.due_date < todayIso;
+    return {
+      ...m,
+      effective_status: isOverdue ? 'OVERDUE' : m.status,
+    };
+  });
+
+  const overdueMilestones = enrichedMilestones.filter((m) => m.effective_status === 'OVERDUE');
+  const missingDocuments = documents.filter((d) => d.document_status === 'MISSING');
+  const newWebsiteLeads = websiteLeadsRes.rows.filter((l) => l.status === 'NEW');
+
   return {
     actor,
     staff: staffRes.rows.map(({ password_hash, ...rest }) => rest),
@@ -2507,6 +2601,18 @@ export async function getSystemState(staffId = 'STF-01') {
     auditLogs: auditRes.rows,
     workflowEvents: workflowEventsRes.rows,
     migrationRuns: migrationRunsRes.rows,
+    websiteLeads: websiteLeadsRes.rows,
+    caseMilestones: enrichedMilestones,
+    referralAgents: agentsRes.rows,
+    agentCommissions: commissionsRes.rows,
+    operationalRadar: {
+      passportsRadar,
+      staleCases,
+      upcomingInterviews,
+      overdueMilestones,
+      missingDocumentsCount: missingDocuments.length,
+      newWebsiteLeadsCount: newWebsiteLeads.length,
+    },
   };
 }
 
@@ -2664,6 +2770,9 @@ export async function clearDemoData(actor: AuthenticatedActor) {
   const db = await getDb();
 
   // 1. Delete all transactional, client-linked, and ledger records
+  await db.query('DELETE FROM agent_commissions');
+  await db.query('DELETE FROM case_milestones');
+  await db.query('DELETE FROM website_leads');
   await db.query('DELETE FROM payment_allocations');
   await db.query('DELETE FROM payments');
   await db.query('DELETE FROM invoices');
@@ -2700,6 +2809,9 @@ export async function clearDemoData(actor: AuthenticatedActor) {
     'seq_journal_ref',
     'seq_task_ref',
     'seq_comm_ref',
+    'seq_lead_ref',
+    'seq_milestone_ref',
+    'seq_commission_ref',
   ];
 
   for (const seq of sequences) {
@@ -3368,4 +3480,672 @@ export async function voidInvoice(
   );
 
   return { invoice_id: inv.id, journal_entry_id: jnlId };
+}
+
+// ============================================================================
+// 11. PILLAR 1–4 OPERATIONAL EFFICIENCY SERVICES
+//     - Auto-Generated Document Checklists per Service Type
+//     - Batch Auto-Shortlist Matcher & Bulk Match Creation
+//     - Website Leads Bridge (travels.kiastartupconsult.com -> KIA-ISMS)
+//     - Milestone Installment Plans & Sub-Agent Commission Ledger
+// ============================================================================
+
+async function seedDefaultChecklistForCase(
+  db: any,
+  clientId: string,
+  serviceCaseId: string,
+  serviceType: string
+) {
+  const checklistByService: Record<string, string[]> = {
+    'WORK ABROAD': [
+      'Passport',
+      'CV',
+      'Police Clearance Certificate',
+      'Medical Certificate',
+      'Passport Photo',
+    ],
+    'STUDY ABROAD': [
+      'Passport',
+      'Educational Certificate',
+      'Academic Transcript',
+      'MOI Letter / IELTS',
+      'Statement of Purpose (SOP)',
+      'Bank Statement / Proof of Funds',
+    ],
+    'VISIT VISA': [
+      'Passport',
+      'Bank Statement (6 Months)',
+      'Employment / Business Proof',
+      'Travel Itinerary & Hotel Booking',
+    ],
+    'BUSINESS VISA': [
+      'Passport',
+      'Bank Statement (6 Months)',
+      'Business Registration & Invitation Letter',
+      'Travel Itinerary & Hotel Booking',
+    ],
+    'AIR TICKETING': ['Passport'],
+    'TRAVEL CONSULTATION': ['Passport'],
+  };
+
+  const docs = checklistByService[serviceType] || ['Passport'];
+  for (const docType of docs) {
+    const existing = await db.query(
+      'SELECT id FROM client_documents WHERE client_id = $1 AND LOWER(document_type) = LOWER($2) LIMIT 1',
+      [clientId, docType]
+    );
+    if (existing.rows.length > 0) continue;
+
+    // If Passport, check if client already provided passport details during intake
+    if (docType === 'Passport') {
+      const cRes = await db.query(
+        'SELECT passport_available, passport_number, passport_issue_date, passport_expiry_date FROM clients WHERE id = $1 LIMIT 1',
+        [clientId]
+      );
+      const c = cRes.rows[0];
+      const docCode = await nextReferenceCode(db, 'seq_doc_ref', 'DOC', 6);
+      await db.query(
+        `INSERT INTO client_documents (
+          id, reference_code, client_id, service_case_id, document_type, document_number,
+          issue_date, expiry_date, is_missing, verified, is_mandatory, notes
+        ) VALUES ($1,$2,$3,$4,'Passport',$5,$6,$7,$8,FALSE,TRUE,$9)`,
+        [
+          docCode,
+          docCode,
+          clientId,
+          serviceCaseId,
+          c?.passport_number || null,
+          c?.passport_issue_date || null,
+          c?.passport_expiry_date || null,
+          !c?.passport_available,
+          `Auto-generated mandatory checklist item for ${serviceType}`,
+        ]
+      );
+      continue;
+    }
+
+    const docCode = await nextReferenceCode(db, 'seq_doc_ref', 'DOC', 6);
+    await db.query(
+      `INSERT INTO client_documents (
+        id, reference_code, client_id, service_case_id, document_type,
+        is_missing, verified, is_mandatory, notes
+      ) VALUES ($1,$2,$3,$4,$5,TRUE,FALSE,TRUE,$6)`,
+      [
+        docCode,
+        docCode,
+        clientId,
+        serviceCaseId,
+        docType,
+        `Auto-generated mandatory checklist item for ${serviceType}`,
+      ]
+    );
+  }
+}
+
+export async function evaluateBatchShortlistForJob(
+  actor: AuthenticatedActor,
+  payload: { opportunity_id: string }
+) {
+  assertPermission(actor, 'MANAGE_WORK_ABROAD');
+  const db = await getDb();
+
+  const jRes = await db.query<any>('SELECT * FROM job_opportunities WHERE id = $1 LIMIT 1', [
+    payload.opportunity_id,
+  ]);
+  const opp = jRes.rows[0];
+  if (!opp) throw new Error(`Job Opportunity '${payload.opportunity_id}' not found.`);
+
+  const [clientsRes, existingMatchesRes] = await Promise.all([
+    db.query<any>(
+      "SELECT * FROM clients WHERE client_status NOT IN ('INACTIVE', 'DO NOT CONTACT', 'PLACED') ORDER BY reference_code ASC"
+    ),
+    db.query<any>(
+      'SELECT client_id, reference_code, match_status, selection_status FROM job_matches WHERE opportunity_id = $1',
+      [opp.id]
+    ),
+  ]);
+
+  const existingByClient = new Map<string, any>();
+  for (const m of existingMatchesRes.rows) {
+    existingByClient.set(m.client_id, m);
+  }
+
+  const ranked = clientsRes.rows
+    .map((c) => {
+      const evaluation = evaluateCandidateMatch(c, opp);
+      const existing = existingByClient.get(c.id);
+      return {
+        client_id: c.id,
+        reference_code: c.reference_code,
+        full_name: c.full_name,
+        gender: c.gender,
+        age: calculateAge(c.date_of_birth),
+        phone: c.phone,
+        email: c.email,
+        city_town: c.city_town,
+        region: c.region,
+        education_level: c.education_level,
+        profession: c.profession,
+        years_of_experience: c.years_of_experience,
+        driving_license: c.driving_license,
+        license_class: c.license_class,
+        passport_available: c.passport_available,
+        passport_number: c.passport_number,
+        passport_expiry_date: c.passport_expiry_date,
+        passport_status: getPassportStatus(c.passport_available, c.passport_expiry_date),
+        match_score: evaluation.match_score,
+        system_decision: evaluation.system_decision,
+        matched_requirements: evaluation.matched_requirements,
+        missing_requirements: evaluation.missing_requirements,
+        compliance_flags: evaluation.compliance_flags,
+        already_matched: Boolean(existing && existing.selection_status !== 'NOT SELECTED'),
+        existing_match_ref: existing?.reference_code || null,
+      };
+    })
+    .sort((a, b) => b.match_score - a.match_score);
+
+  return {
+    opportunity: opp,
+    total_scanned: ranked.length,
+    eligible_count: ranked.filter((r) => r.system_decision === 'ELIGIBLE').length,
+    review_count: ranked.filter((r) => r.system_decision === 'REQUIRES_REVIEW').length,
+    candidates: ranked,
+  };
+}
+
+export async function bulkCreateJobMatches(
+  actor: AuthenticatedActor,
+  payload: { opportunity_id: string; client_ids: string[] }
+) {
+  assertPermission(actor, 'MANAGE_WORK_ABROAD');
+  if (!Array.isArray(payload.client_ids) || payload.client_ids.length === 0) {
+    throw new Error('Select at least one candidate to shortlist.');
+  }
+
+  const created: string[] = [];
+  const skipped: string[] = [];
+
+  for (const clientId of payload.client_ids) {
+    try {
+      const res = await createJobMatch(actor, {
+        client_id: clientId,
+        opportunity_id: payload.opportunity_id,
+        notes: 'Batch auto-shortlisted via KIA-ISMS Employer Shortlist Engine',
+      });
+      created.push(res.reference_code);
+    } catch {
+      skipped.push(clientId);
+    }
+  }
+
+  await writeAuditLog(
+    actor,
+    'BULK_SHORTLIST_CREATED',
+    'JOB_OPPORTUNITY',
+    payload.opportunity_id,
+    `Bulk shortlisted ${created.length} candidate(s) for ${payload.opportunity_id} (${skipped.length} already matched/skipped)`
+  );
+
+  return { created_count: created.length, skipped_count: skipped.length, created };
+}
+
+// Website Leads Bridge (travels.kiastartupconsult.com -> KIA-ISMS)
+export async function createWebsiteLead(
+  actor: AuthenticatedActor | null,
+  input: {
+    source?: string;
+    full_name: string;
+    phone: string;
+    email?: string;
+    service_interest?: string;
+    target_country?: string;
+    target_opportunity_ref?: string;
+    education_level?: string;
+    profession?: string;
+    has_passport?: boolean;
+    referral_agent_code?: string;
+    message_notes?: string;
+  }
+) {
+  const db = await getDb();
+  const fullName = (input.full_name || '').trim();
+  const phone = (input.phone || '').trim();
+  if (!fullName || !phone) {
+    throw new Error('Full Name and Phone Number are required for a website lead.');
+  }
+
+  const normalizedPhone = normalizePhone(phone);
+  const existingClient = await db.query<any>(
+    'SELECT id, reference_code, full_name FROM clients WHERE phone_normalized = $1 LIMIT 1',
+    [normalizedPhone]
+  );
+
+  const leadCode = await nextReferenceCode(db, 'seq_lead_ref', 'LEAD', 6);
+  const assignedStaff = actor?.full_name || 'Isaac Agya Koomson';
+
+  await db.query(
+    `INSERT INTO website_leads (
+      id, reference_code, source, full_name, phone, phone_normalized, email,
+      service_interest, target_country, target_opportunity_ref, education_level,
+      profession, has_passport, referral_agent_code, message_notes, status,
+      converted_client_id, assigned_staff_name
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'NEW',$16,$17)`,
+    [
+      leadCode,
+      leadCode,
+      input.source?.trim() || 'travels.kiastartupconsult.com',
+      fullName,
+      phone,
+      normalizedPhone,
+      input.email?.trim() || null,
+      (input.service_interest || 'WORK ABROAD').toUpperCase(),
+      input.target_country?.trim() || null,
+      input.target_opportunity_ref?.trim() || null,
+      input.education_level?.trim() || null,
+      input.profession?.trim() || null,
+      Boolean(input.has_passport),
+      input.referral_agent_code?.trim().toUpperCase() || null,
+      input.message_notes?.trim() || null,
+      existingClient.rows[0]?.id || null,
+      assignedStaff,
+    ]
+  );
+
+  const auditActor = actor || (await getStaffActor('STF-01'));
+  await writeAuditLog(
+    auditActor,
+    'WEBSITE_LEAD_CAPTURED',
+    'WEBSITE_LEAD',
+    leadCode,
+    `Captured inbound lead ${leadCode}: ${fullName} (${phone}) from ${input.source || 'travels.kiastartupconsult.com'} for ${input.service_interest || 'WORK ABROAD'}`
+  );
+
+  return {
+    id: leadCode,
+    reference_code: leadCode,
+    existing_client: existingClient.rows[0] || null,
+  };
+}
+
+export async function updateWebsiteLeadStatus(
+  actor: AuthenticatedActor,
+  payload: { lead_id: string; status: 'NEW' | 'CONTACTED' | 'CONVERTED' | 'ARCHIVED'; notes?: string }
+) {
+  assertPermission(actor, 'MANAGE_CLIENTS');
+  const db = await getDb();
+
+  await db.query(
+    `UPDATE website_leads
+     SET status = $1,
+         message_notes = COALESCE($2, message_notes),
+         updated_at = NOW()
+     WHERE id = $3`,
+    [payload.status, payload.notes || null, payload.lead_id]
+  );
+
+  await writeAuditLog(
+    actor,
+    'WEBSITE_LEAD_UPDATED',
+    'WEBSITE_LEAD',
+    payload.lead_id,
+    `Updated website lead ${payload.lead_id} status to ${payload.status}`
+  );
+
+  return { lead_id: payload.lead_id, status: payload.status };
+}
+
+export async function convertWebsiteLeadToClient(
+  actor: AuthenticatedActor,
+  payload: { lead_id: string; initial_case_fee_ghs?: number }
+) {
+  assertPermission(actor, 'MANAGE_CLIENTS');
+  const db = await getDb();
+
+  const lRes = await db.query<any>('SELECT * FROM website_leads WHERE id = $1 LIMIT 1', [
+    payload.lead_id,
+  ]);
+  const lead = lRes.rows[0];
+  if (!lead) throw new Error(`Website Lead '${payload.lead_id}' not found.`);
+  if (lead.status === 'CONVERTED' && lead.converted_client_id) {
+    throw new Error(`Lead ${lead.reference_code} is already converted to ${lead.converted_client_id}.`);
+  }
+
+  const parts = lead.full_name.trim().split(/\s+/);
+  const firstName = parts[0] || lead.full_name;
+  const lastName = parts.length > 1 ? parts.slice(1).join(' ') : 'Client';
+
+  const validServices = [
+    'WORK ABROAD',
+    'STUDY ABROAD',
+    'VISIT VISA',
+    'BUSINESS VISA',
+    'AIR TICKETING',
+    'TRAVEL CONSULTATION',
+  ];
+  const serviceType = validServices.includes(lead.service_interest)
+    ? lead.service_interest
+    : 'WORK ABROAD';
+
+  // Check if client already exists by normalized phone
+  const existingClient = await db.query<any>(
+    'SELECT * FROM clients WHERE phone_normalized = $1 LIMIT 1',
+    [lead.phone_normalized]
+  );
+
+  let clientId: string;
+  let caseId: string | null = null;
+
+  if (existingClient.rows.length > 0) {
+    clientId = existingClient.rows[0].id;
+    const newCase = await createServiceCase(actor, {
+      client_id: clientId,
+      service_type: serviceType,
+      country: lead.target_country || 'United Arab Emirates',
+      destination_summary: `${serviceType} Inquiry (${lead.target_opportunity_ref || lead.target_country || 'Website'})`,
+      quoted_amount_ghs: Number(payload.initial_case_fee_ghs ?? 500),
+      notes: `Converted from website lead ${lead.reference_code}: ${lead.message_notes || ''}`,
+    });
+    caseId = newCase.id;
+  } else {
+    const reg = await registerClient(actor, {
+      first_name: firstName,
+      last_name: lastName,
+      gender: 'Male',
+      phone: lead.phone,
+      email: lead.email || undefined,
+      education_level: lead.education_level || 'SHS/WASSCE',
+      profession: lead.profession || undefined,
+      passport_available: Boolean(lead.has_passport),
+      preferred_countries: lead.target_country || 'United Arab Emirates',
+      preferred_service: serviceType,
+      referral_source: lead.source || 'travels.kiastartupconsult.com',
+      notes: lead.message_notes || `Converted from website lead ${lead.reference_code}`,
+      create_initial_case: true,
+      initial_case_destination: `${lead.target_country || 'International'} ${serviceType}`,
+      initial_case_fee_ghs: Number(payload.initial_case_fee_ghs ?? 500),
+    });
+    clientId = reg.client_id;
+    caseId = reg.service_case?.id || null;
+  }
+
+  // If the lead carried a referral_agent_code, auto-attach a pending commission!
+  if (lead.referral_agent_code) {
+    const agRes = await db.query<any>(
+      'SELECT * FROM referral_agents WHERE UPPER(reference_code) = UPPER($1) AND status = $2 LIMIT 1',
+      [lead.referral_agent_code, 'Active']
+    );
+    if (agRes.rows.length > 0) {
+      const ag = agRes.rows[0];
+      await db.query('UPDATE clients SET referral_agent_id = $1 WHERE id = $2', [ag.id, clientId]);
+      const comCode = await nextReferenceCode(db, 'seq_commission_ref', 'COM', 6);
+      const feeBase = Number(payload.initial_case_fee_ghs ?? 500);
+      const comAmt =
+        ag.commission_type === 'PERCENTAGE'
+          ? Number(((feeBase * Number(ag.default_commission_value)) / 100).toFixed(2))
+          : Number(ag.default_commission_value);
+      if (comAmt > 0) {
+        await db.query(
+          `INSERT INTO agent_commissions (id, reference_code, agent_id, client_id, service_case_id, commission_amount_ghs, trigger_condition, status, notes)
+           VALUES ($1,$2,$3,$4,$5,$6,'ON_PAYMENT','PENDING',$7)`,
+          [
+            comCode,
+            comCode,
+            ag.id,
+            clientId,
+            caseId,
+            comAmt,
+            `Auto-tagged from website referral code ${ag.reference_code} (${lead.reference_code})`,
+          ]
+        );
+      }
+    }
+  }
+
+  await db.query(
+    `UPDATE website_leads
+     SET status = 'CONVERTED',
+         converted_client_id = $1,
+         updated_at = NOW()
+     WHERE id = $2`,
+    [clientId, lead.id]
+  );
+
+  await writeAuditLog(
+    actor,
+    'WEBSITE_LEAD_CONVERTED',
+    'WEBSITE_LEAD',
+    lead.reference_code,
+    `Converted website lead ${lead.reference_code} (${lead.full_name}) into Client ${clientId}${caseId ? ` & Case ${caseId}` : ''}`
+  );
+
+  return { lead_id: lead.id, client_id: clientId, case_id: caseId };
+}
+
+// Pillar 4: Milestone Installment Payment Plans
+export async function createCaseMilestone(
+  actor: AuthenticatedActor,
+  input: {
+    client_id: string;
+    service_case_id: string;
+    milestone_name: string;
+    due_date: string;
+    amount_ghs: number;
+    notes?: string;
+  }
+) {
+  assertPermission(actor, 'MANAGE_FINANCE');
+  const db = await getDb();
+
+  if (!input.client_id || !input.service_case_id || !input.milestone_name?.trim()) {
+    throw new Error('Client, Service Case, and Milestone Name are required.');
+  }
+  const amount = Number(input.amount_ghs);
+  if (!(amount > 0)) throw new Error('Milestone amount must be greater than GHS 0.');
+
+  const msCode = await nextReferenceCode(db, 'seq_milestone_ref', 'MLS', 6);
+  await db.query(
+    `INSERT INTO case_milestones (id, reference_code, client_id, service_case_id, milestone_name, due_date, amount_ghs, status, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING',$8)`,
+    [
+      msCode,
+      msCode,
+      input.client_id,
+      input.service_case_id,
+      input.milestone_name.trim(),
+      input.due_date || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+      amount,
+      input.notes?.trim() || null,
+    ]
+  );
+
+  await writeAuditLog(
+    actor,
+    'MILESTONE_CREATED',
+    'CASE_MILESTONE',
+    msCode,
+    `Scheduled installment milestone ${msCode} (${input.milestone_name}, GHS ${amount}) for case ${input.service_case_id}`
+  );
+
+  return { id: msCode, reference_code: msCode };
+}
+
+export async function updateCaseMilestoneStatus(
+  actor: AuthenticatedActor,
+  input: { milestone_id: string; status: 'PENDING' | 'PAID' | 'OVERDUE' | 'WAIVED' }
+) {
+  assertPermission(actor, 'MANAGE_FINANCE');
+  const db = await getDb();
+
+  await db.query(
+    `UPDATE case_milestones
+     SET status = $1,
+         paid_date = CASE WHEN $1 = 'PAID' THEN CURRENT_DATE ELSE paid_date END,
+         updated_at = NOW()
+     WHERE id = $2`,
+    [input.status, input.milestone_id]
+  );
+
+  await writeAuditLog(
+    actor,
+    'MILESTONE_UPDATED',
+    'CASE_MILESTONE',
+    input.milestone_id,
+    `Updated milestone ${input.milestone_id} status to ${input.status}`
+  );
+
+  return { milestone_id: input.milestone_id, status: input.status };
+}
+
+// Pillar 4: Sub-Agents / Field Mobilizers & Commission Ledger
+export async function createReferralAgent(
+  actor: AuthenticatedActor,
+  input: {
+    full_name: string;
+    phone: string;
+    email?: string;
+    city_region?: string;
+    commission_type?: 'FIXED_GHS' | 'PERCENTAGE';
+    default_commission_value?: number;
+    notes?: string;
+  }
+) {
+  assertPermission(actor, 'MANAGE_FINANCE');
+  const db = await getDb();
+
+  if (!input.full_name?.trim() || !input.phone?.trim()) {
+    throw new Error('Agent Full Name and Phone Number are required.');
+  }
+
+  const agCode = await nextReferenceCode(db, 'seq_agent_ref', 'AGT', 3);
+  await db.query(
+    `INSERT INTO referral_agents (id, reference_code, full_name, phone, email, city_region, commission_type, default_commission_value, status, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Active',$9)`,
+    [
+      agCode,
+      agCode,
+      input.full_name.trim(),
+      input.phone.trim(),
+      input.email?.trim() || null,
+      input.city_region?.trim() || 'Greater Accra',
+      input.commission_type || 'FIXED_GHS',
+      Number(input.default_commission_value ?? 200),
+      input.notes?.trim() || null,
+    ]
+  );
+
+  await writeAuditLog(
+    actor,
+    'REFERRAL_AGENT_CREATED',
+    'REFERRAL_AGENT',
+    agCode,
+    `Registered sub-agent / field mobilizer ${input.full_name.trim()} (${agCode})`
+  );
+
+  return { id: agCode, reference_code: agCode };
+}
+
+export async function createAgentCommission(
+  actor: AuthenticatedActor,
+  input: {
+    agent_id: string;
+    client_id: string;
+    service_case_id?: string;
+    commission_amount_ghs: number;
+    trigger_condition?: 'ON_PAYMENT' | 'ON_VISA' | 'ON_PLACEMENT';
+    notes?: string;
+  }
+) {
+  assertPermission(actor, 'MANAGE_FINANCE');
+  const db = await getDb();
+
+  const amt = Number(input.commission_amount_ghs);
+  if (!input.agent_id || !input.client_id || !(amt > 0)) {
+    throw new Error('Agent, Client, and a positive Commission Amount (GHS) are required.');
+  }
+
+  const comCode = await nextReferenceCode(db, 'seq_commission_ref', 'COM', 6);
+  await db.query(
+    `INSERT INTO agent_commissions (id, reference_code, agent_id, client_id, service_case_id, commission_amount_ghs, trigger_condition, status, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'APPROVED_PAYABLE',$8)`,
+    [
+      comCode,
+      comCode,
+      input.agent_id,
+      input.client_id,
+      input.service_case_id || null,
+      amt,
+      input.trigger_condition || 'ON_PAYMENT',
+      input.notes?.trim() || null,
+    ]
+  );
+
+  await writeAuditLog(
+    actor,
+    'AGENT_COMMISSION_LOGGED',
+    'AGENT_COMMISSION',
+    comCode,
+    `Logged referral commission ${comCode} of GHS ${amt} for agent ${input.agent_id} (Client ${input.client_id})`
+  );
+
+  return { id: comCode, reference_code: comCode };
+}
+
+export async function payAgentCommission(
+  actor: AuthenticatedActor,
+  input: { commission_id: string; payment_account_code?: '1110' | '1120' | '1130' }
+) {
+  assertPermission(actor, 'MANAGE_FINANCE');
+  const db = await getDb();
+
+  const cRes = await db.query<any>(
+    `SELECT ac.*, ra.full_name AS agent_name, ra.reference_code AS agent_ref, c.full_name AS client_name
+     FROM agent_commissions ac
+     JOIN referral_agents ra ON ra.id = ac.agent_id
+     JOIN clients c ON c.id = ac.client_id
+     WHERE ac.id = $1 LIMIT 1`,
+    [input.commission_id]
+  );
+  const com = cRes.rows[0];
+  if (!com) throw new Error(`Commission '${input.commission_id}' not found.`);
+  if (com.status === 'PAID') throw new Error(`Commission ${com.reference_code} is already PAID.`);
+
+  // Post balanced Double-Entry Expense under Account 6200 (Marketing, Recruitment Drives & Outreach)
+  const payAccount = input.payment_account_code || '1130';
+  const methodLabel =
+    payAccount === '1110' ? 'Cash' : payAccount === '1120' ? 'Bank Transfer' : 'Mobile Money';
+
+  const exp = await recordOperatingExpense(actor, {
+    category: 'Sub-Agent Referral Commission',
+    expense_account_code: '6200',
+    payment_account_code: payAccount,
+    supplier_or_payee: `${com.agent_name} (${com.agent_ref})`,
+    description: `Referral commission ${com.reference_code} for client ${com.client_name} (${com.service_case_id || com.client_id})`,
+    amount_original: Number(com.commission_amount_ghs),
+    currency: 'GHS',
+  });
+
+  await db.query(
+    `UPDATE agent_commissions
+     SET status = 'PAID',
+         paid_date = CURRENT_DATE,
+         payment_method = $1,
+         expense_id = $2,
+         updated_at = NOW()
+     WHERE id = $3`,
+    [methodLabel, exp.expense_id, com.id]
+  );
+
+  await writeAuditLog(
+    actor,
+    'AGENT_COMMISSION_PAID',
+    'AGENT_COMMISSION',
+    com.reference_code,
+    `Paid agent commission ${com.reference_code} (GHS ${com.commission_amount_ghs}) to ${com.agent_name} via ${methodLabel} (Expense ${exp.expense_id})`
+  );
+
+  return {
+    commission_id: com.id,
+    expense_id: exp.expense_id,
+    journal_entry_id: exp.journal_entry_id,
+  };
 }

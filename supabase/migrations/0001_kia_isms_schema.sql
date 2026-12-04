@@ -616,3 +616,80 @@ CREATE TABLE IF NOT EXISTS migration_runs (
   executed_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 16. WEBSITE LEADS BRIDGE (travels.kiastartupconsult.com -> KIA-ISMS)
+CREATE SEQUENCE IF NOT EXISTS seq_lead_ref START WITH 1;
+CREATE TABLE IF NOT EXISTS website_leads (
+  id TEXT PRIMARY KEY,
+  reference_code TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL DEFAULT 'travels.kiastartupconsult.com',
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  phone_normalized TEXT NOT NULL,
+  email TEXT,
+  service_interest TEXT NOT NULL DEFAULT 'WORK ABROAD',
+  target_country TEXT,
+  target_opportunity_ref TEXT,
+  education_level TEXT,
+  profession TEXT,
+  has_passport BOOLEAN NOT NULL DEFAULT FALSE,
+  referral_agent_code TEXT,
+  message_notes TEXT,
+  status TEXT NOT NULL DEFAULT 'NEW' CHECK (status IN ('NEW', 'CONTACTED', 'CONVERTED', 'ARCHIVED')),
+  converted_client_id TEXT REFERENCES clients(id) ON DELETE SET NULL,
+  assigned_staff_name TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 17. INSTALLMENT MILESTONE PAYMENT PLANS
+CREATE SEQUENCE IF NOT EXISTS seq_milestone_ref START WITH 1;
+CREATE TABLE IF NOT EXISTS case_milestones (
+  id TEXT PRIMARY KEY,
+  reference_code TEXT NOT NULL UNIQUE,
+  client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  service_case_id TEXT NOT NULL REFERENCES service_cases(id) ON DELETE CASCADE,
+  milestone_name TEXT NOT NULL,
+  due_date DATE NOT NULL,
+  amount_ghs NUMERIC(14, 2) NOT NULL CHECK (amount_ghs > 0),
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PAID', 'OVERDUE', 'WAIVED')),
+  paid_date DATE,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 18. SUB-AGENTS / FIELD MOBILIZERS & COMMISSION LEDGER
+CREATE SEQUENCE IF NOT EXISTS seq_agent_ref START WITH 1;
+CREATE SEQUENCE IF NOT EXISTS seq_commission_ref START WITH 1;
+CREATE TABLE IF NOT EXISTS referral_agents (
+  id TEXT PRIMARY KEY,
+  reference_code TEXT NOT NULL UNIQUE,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT,
+  city_region TEXT NOT NULL DEFAULT 'Greater Accra',
+  commission_type TEXT NOT NULL DEFAULT 'FIXED_GHS' CHECK (commission_type IN ('FIXED_GHS', 'PERCENTAGE')),
+  default_commission_value NUMERIC(14, 2) NOT NULL DEFAULT 200,
+  status TEXT NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Inactive')),
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS agent_commissions (
+  id TEXT PRIMARY KEY,
+  reference_code TEXT NOT NULL UNIQUE,
+  agent_id TEXT NOT NULL REFERENCES referral_agents(id) ON DELETE RESTRICT,
+  client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  service_case_id TEXT REFERENCES service_cases(id) ON DELETE SET NULL,
+  commission_amount_ghs NUMERIC(14, 2) NOT NULL CHECK (commission_amount_ghs > 0),
+  trigger_condition TEXT NOT NULL DEFAULT 'ON_PAYMENT' CHECK (trigger_condition IN ('ON_PAYMENT', 'ON_VISA', 'ON_PLACEMENT')),
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED_PAYABLE', 'PAID', 'CANCELLED')),
+  paid_date DATE,
+  payment_method TEXT,
+  expense_id TEXT REFERENCES operating_expenses(id) ON DELETE SET NULL,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

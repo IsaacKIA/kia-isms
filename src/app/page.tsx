@@ -4,6 +4,14 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { StatusBadge } from '@/components/Badge';
 import { ClientProfileModal } from '@/components/ClientProfileModal';
 import { PrintableDocumentModal } from '@/components/PrintableDocumentModal';
+import { BatchShortlistModal } from '@/components/BatchShortlistModal';
+import { WebsiteBridgePanel } from '@/components/WebsiteBridgePanel';
+import { CommissionsAndMilestonesPanel } from '@/components/CommissionsAndMilestonesPanel';
+import {
+  exportAccountantFinancePackExcel,
+  exportClientsRegisterExcel,
+} from '@/lib/utils/excel-export';
+import { buildWhatsAppMessage, buildWhatsAppUrl } from '@/lib/utils/whatsapp';
 import {
   LayoutDashboard,
   Users,
@@ -35,6 +43,8 @@ import {
   KeyRound,
   LogOut,
   Upload,
+  MessageSquare,
+  Sparkles,
 } from 'lucide-react';
 
 type NavModule =
@@ -101,7 +111,10 @@ export default function KiaIsmsApp() {
   const [intTime, setIntTime] = useState('9:00 AM');
 
   // Finance Forms
-  const [finTab, setFinTab] = useState<'overview' | 'payments' | 'invoices' | 'ledger' | 'expenses'>('overview');
+  const [finTab, setFinTab] = useState<
+    'overview' | 'payments' | 'invoices' | 'ledger' | 'expenses' | 'milestones-agents'
+  >('overview');
+  const [shortlistOpportunity, setShortlistOpportunity] = useState<any | null>(null);
   const [payClientId, setPayClientId] = useState('');
   const [payCaseId, setPayCaseId] = useState('');
   const [payAmount, setPayAmount] = useState('300');
@@ -805,6 +818,205 @@ export default function KiaIsmsApp() {
                 </div>
               </div>
 
+              {/* Pillar 3: Real-Time Operational SLA & Bottleneck Command Radar */}
+              {state.operationalRadar && (
+                <div className="bg-white p-5 rounded-2xl border-2 border-[#0B1F3A] shadow-sm space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                        <ShieldAlert className="w-4 h-4 text-amber-600" />
+                        Daily Operational Command Radar (6-Month Passport, SLA &amp; Bottleneck Alerts)
+                      </h3>
+                      <p className="text-slate-500 text-[11px]">
+                        Actionable exceptions requiring immediate follow-up so zero cases stall quietly.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => setActiveNav('clients')}
+                        className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-bold"
+                      >
+                        New Website Leads: {state.operationalRadar.newWebsiteLeadsCount}
+                      </button>
+                      <button
+                        onClick={() => setActiveNav('visa-docs')}
+                        className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-bold"
+                      >
+                        Missing Checklist Docs: {state.operationalRadar.missingDocumentsCount}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setActiveNav('finance');
+                          setFinTab('milestones-agents');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-bold"
+                      >
+                        Overdue Milestones: {state.operationalRadar.overdueMilestones.length}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {/* 6-Month Passport Expiry Zone */}
+                    <div className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200 space-y-2">
+                      <div className="font-bold text-rose-900 flex items-center justify-between">
+                        <span>Passports &lt; 6 Months Validity (Embassy Risk)</span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-200 text-rose-900 font-mono">
+                          {state.operationalRadar.passportsRadar.length}
+                        </span>
+                      </div>
+                      {state.operationalRadar.passportsRadar.length === 0 ? (
+                        <p className="text-slate-500 text-[11px]">
+                          ✓ All active clients hold passports with &gt; 6 months validity.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          {state.operationalRadar.passportsRadar.map((p: any) => {
+                            const waUrl = buildWhatsAppUrl(
+                              p.phone,
+                              buildWhatsAppMessage('PASSPORT_EXPIRY_WARNING', {
+                                clientName: p.full_name,
+                                referenceCode: p.reference_code,
+                                detail: p.passport_number,
+                                date: p.passport_expiry_date,
+                              })
+                            );
+                            return (
+                              <div
+                                key={p.client_id}
+                                className="p-2 rounded-lg bg-white border border-rose-200 flex items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <div className="font-bold text-slate-900">{p.full_name}</div>
+                                  <div className="text-[10px] text-rose-700 font-semibold">
+                                    Exp: {p.passport_expiry_date} (
+                                    {p.days_remaining <= 0
+                                      ? 'EXPIRED'
+                                      : `${p.days_remaining}d left`}
+                                    )
+                                  </div>
+                                </div>
+                                {waUrl && (
+                                  <a
+                                    href={waUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={() =>
+                                      dispatchAction('LOG_COMMUNICATION', {
+                                        client_id: p.client_id,
+                                        channel: 'WhatsApp',
+                                        purpose: '6-Month Passport Expiry Alert',
+                                        message_notes: `Sent WhatsApp passport renewal notice (${p.passport_expiry_date}).`,
+                                        delivery_verification: 'DEEP_LINK_OPENED',
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold shrink-0"
+                                  >
+                                    WhatsApp
+                                  </a>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Stalled / Overdue Action Cases */}
+                    <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
+                      <div className="font-bold text-amber-950 flex items-center justify-between">
+                        <span>Stalled Cases (7+ Days / Overdue SLA)</span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 font-mono">
+                          {state.operationalRadar.staleCases.length}
+                        </span>
+                      </div>
+                      {state.operationalRadar.staleCases.length === 0 ? (
+                        <p className="text-slate-500 text-[11px]">
+                          ✓ Zero stalled cases — all active cases are within SLA targets.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          {state.operationalRadar.staleCases.map((sc: any) => (
+                            <div
+                              key={sc.case_id}
+                              className="p-2 rounded-lg bg-white border border-amber-200 flex items-center justify-between gap-2"
+                            >
+                              <div>
+                                <div className="font-bold text-slate-900">
+                                  {sc.reference_code} — {sc.client_name}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {sc.service_type} • Stage: {sc.workflow_stage}
+                                </div>
+                              </div>
+                              <span className="text-[10px] font-mono font-bold text-amber-800">
+                                Due: {sc.next_action_date || 'N/A'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Upcoming Interviews (Next 72 Hours) */}
+                    <div className="p-3.5 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2">
+                      <div className="font-bold text-blue-950 flex items-center justify-between">
+                        <span>Interviews in Next 72 Hours</span>
+                        <span className="px-1.5 py-0.5 rounded bg-blue-200 text-blue-950 font-mono">
+                          {state.operationalRadar.upcomingInterviews.length}
+                        </span>
+                      </div>
+                      {state.operationalRadar.upcomingInterviews.length === 0 ? (
+                        <p className="text-slate-500 text-[11px]">
+                          No employer interviews scheduled within the next 72 hours.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          {state.operationalRadar.upcomingInterviews.map((iv: any) => {
+                            const waUrl = buildWhatsAppUrl(
+                              iv.candidate_phone,
+                              buildWhatsAppMessage('INTERVIEW_CALLUP', {
+                                clientName: iv.candidate_name,
+                                referenceCode: iv.reference_code,
+                                detail: `${iv.employer_name} — ${iv.job_title}`,
+                                date: iv.interview_date,
+                                time: iv.start_time,
+                                venue: iv.location,
+                              })
+                            );
+                            return (
+                              <div
+                                key={iv.id}
+                                className="p-2 rounded-lg bg-white border border-blue-200 flex items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <div className="font-bold text-slate-900">
+                                    {iv.candidate_name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-600">
+                                    {iv.employer_name} • {iv.interview_date} {iv.start_time}
+                                  </div>
+                                </div>
+                                {waUrl && (
+                                  <a
+                                    href={waUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold shrink-0"
+                                  >
+                                    Call-Up
+                                  </a>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {dashboardMode === 'ceo' ? (
                 <>
                   {!isCeoOrManager && (
@@ -1090,6 +1302,9 @@ export default function KiaIsmsApp() {
              ================================================================ */}
           {activeNav === 'clients' && (
             <div className="space-y-6">
+              {/* Pillar 2: Inbound Website Leads Inbox (travels.kiastartupconsult.com -> KIA-ISMS) */}
+              <WebsiteBridgePanel state={state} onAction={dispatchAction} mode="inbox" />
+
               {/* Search & Filter Bar */}
               <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
                 <div className="relative flex-1 min-w-[260px]">
@@ -1116,6 +1331,12 @@ export default function KiaIsmsApp() {
                     <option value="IN PROCESS">IN PROCESS</option>
                     <option value="PLACED">PLACED</option>
                   </select>
+                  <button
+                    onClick={() => exportClientsRegisterExcel(filteredClients)}
+                    className="px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold inline-flex items-center gap-1.5"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" /> Export (.xlsx)
+                  </button>
                   <button
                     onClick={() => setShowNewClientForm(!showNewClientForm)}
                     className="px-3.5 py-2 rounded-xl bg-blue-700 text-white font-semibold hover:bg-blue-800"
@@ -1977,26 +2198,36 @@ export default function KiaIsmsApp() {
                                   : ''}
                               </td>
                               <td className="py-3 px-4">
-                                <select
-                                  value={j.opportunity_status || 'Open'}
-                                  onChange={(e) =>
-                                    dispatchAction('TOGGLE_JOB_STATUS', {
-                                      job_id: j.id,
-                                      opportunity_status: e.target.value,
-                                    })
-                                  }
-                                  className={`rounded-lg border px-2 py-1 text-xs font-bold ${
-                                    j.opportunity_status === 'Open'
-                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                                      : j.opportunity_status === 'On Hold'
-                                      ? 'bg-amber-50 border-amber-300 text-amber-800'
-                                      : 'bg-slate-100 border-slate-300 text-slate-700'
-                                  }`}
-                                >
-                                  <option value="Open">Open</option>
-                                  <option value="On Hold">On Hold</option>
-                                  <option value="Closed">Closed</option>
-                                </select>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    onClick={() => setShortlistOpportunity(j)}
+                                    className="px-2.5 py-1 rounded-lg bg-[#0B1F3A] hover:bg-blue-800 text-white font-bold text-[11px] inline-flex items-center gap-1 transition"
+                                    title="Scan all clients & build masked Employer Shortlist"
+                                  >
+                                    <Sparkles className="w-3 h-3 text-amber-400" />
+                                    Find Best Candidates
+                                  </button>
+                                  <select
+                                    value={j.opportunity_status || 'Open'}
+                                    onChange={(e) =>
+                                      dispatchAction('TOGGLE_JOB_STATUS', {
+                                        job_id: j.id,
+                                        opportunity_status: e.target.value,
+                                      })
+                                    }
+                                    className={`rounded-lg border px-2 py-1 text-xs font-bold ${
+                                      j.opportunity_status === 'Open'
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                        : j.opportunity_status === 'On Hold'
+                                        ? 'bg-amber-50 border-amber-300 text-amber-800'
+                                        : 'bg-slate-100 border-slate-300 text-slate-700'
+                                    }`}
+                                  >
+                                    <option value="Open">Open</option>
+                                    <option value="On Hold">On Hold</option>
+                                    <option value="Closed">Closed</option>
+                                  </select>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -2103,6 +2334,37 @@ export default function KiaIsmsApp() {
                           <StatusBadge value={i.attendance_status} />
                           <StatusBadge value={i.interview_result} />
                           <StatusBadge value={i.selection_status} />
+
+                          {i.candidate_phone && (
+                            <a
+                              href={buildWhatsAppUrl(
+                                i.candidate_phone,
+                                buildWhatsAppMessage('INTERVIEW_CALLUP', {
+                                  clientName: i.candidate_name,
+                                  referenceCode: i.reference_code,
+                                  detail: `${i.employer_name} — ${i.job_title}`,
+                                  date: i.interview_date,
+                                  time: i.start_time,
+                                  venue: i.location,
+                                })
+                              )}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() =>
+                                dispatchAction('LOG_COMMUNICATION', {
+                                  client_id: i.client_id,
+                                  service_case_id: i.service_case_id,
+                                  channel: 'WhatsApp',
+                                  purpose: `Interview Call-Up Slip (${i.reference_code})`,
+                                  message_notes: `Sent WhatsApp interview call-up for ${i.employer_name} on ${i.interview_date} at ${i.start_time}.`,
+                                  delivery_verification: 'DEEP_LINK_OPENED',
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" /> WhatsApp Call-Up
+                            </a>
+                          )}
 
                           <button
                             onClick={() =>
@@ -3235,18 +3497,57 @@ export default function KiaIsmsApp() {
                           <StatusBadge value={d.document_status} />
                         </td>
                         <td className="py-3 px-4">
-                          {d.file_data_url ? (
-                            <a
-                              href={d.file_data_url}
-                              download={d.file_name || `${d.reference_code}-${d.document_type}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 font-semibold hover:bg-blue-100"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              {d.file_name || 'Download Scan'}
-                            </a>
-                          ) : (
-                            <span className="text-slate-400">No file attached</span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            {d.file_data_url ? (
+                              <a
+                                href={d.file_data_url}
+                                download={d.file_name || `${d.reference_code}-${d.document_type}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 font-semibold hover:bg-blue-100"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                {d.file_name || 'Download Scan'}
+                              </a>
+                            ) : (
+                              <span className="text-slate-400">No file attached</span>
+                            )}
+                            {['MISSING', 'EXPIRED', 'EXPIRING SOON'].includes(d.document_status) && (() => {
+                              const clientObj = state.clients.find((c: any) => c.id === d.client_id);
+                              const waUrl = buildWhatsAppUrl(
+                                clientObj?.phone,
+                                buildWhatsAppMessage(
+                                  d.document_type === 'Passport' && d.document_status !== 'MISSING'
+                                    ? 'PASSPORT_EXPIRY_WARNING'
+                                    : 'MISSING_DOCUMENT',
+                                  {
+                                    clientName: d.candidate_name,
+                                    referenceCode: clientObj?.reference_code,
+                                    detail: d.document_type,
+                                    date: d.expiry_date,
+                                  }
+                                )
+                              );
+                              return waUrl ? (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  onClick={() =>
+                                    dispatchAction('LOG_COMMUNICATION', {
+                                      client_id: d.client_id,
+                                      service_case_id: d.service_case_id,
+                                      channel: 'WhatsApp',
+                                      purpose: `Document Reminder (${d.document_type})`,
+                                      message_notes: `Requested ${d.document_type} (${d.document_status}) via WhatsApp.`,
+                                      delivery_verification: 'DEEP_LINK_OPENED',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                                >
+                                  <MessageSquare className="w-3 h-3" /> Remind
+                                </a>
+                              ) : null;
+                            })()}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -3410,32 +3711,45 @@ export default function KiaIsmsApp() {
              ================================================================ */}
           {activeNav === 'finance' && (
             <div className="space-y-6 text-xs">
-              <div className="flex flex-wrap gap-2 bg-white p-3 rounded-2xl border border-slate-200 shadow-sm">
-                {[
-                  { id: 'overview', label: 'Financial Overview & Payment Receipting' },
-                  { id: 'invoices', label: `Client Invoices (${state.invoices.length})` },
-                  { id: 'payments', label: `Receipts & Reconciliation (${state.payments.length})` },
-                  {
-                    id: 'ledger',
-                    label: `Double-Entry General Ledger & Trial Balance (${state.journalEntries.length})`,
-                  },
-                  {
-                    id: 'expenses',
-                    label: `Operating Expenses & Exchange Rates`,
-                  },
-                ].map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => setFinTab(t.id as any)}
-                    className={`px-4 py-2 rounded-xl font-bold transition ${
-                      finTab === t.id
-                        ? 'bg-[#0B1F3A] text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { id: 'overview', label: 'Financial Overview & Payment Receipting' },
+                    { id: 'invoices', label: `Client Invoices (${state.invoices.length})` },
+                    { id: 'payments', label: `Receipts & Reconciliation (${state.payments.length})` },
+                    {
+                      id: 'milestones-agents',
+                      label: `Milestones & Sub-Agents (${(state.caseMilestones || []).length}/${(state.agentCommissions || []).length})`,
+                    },
+                    {
+                      id: 'ledger',
+                      label: `Double-Entry General Ledger & Trial Balance (${state.journalEntries.length})`,
+                    },
+                    {
+                      id: 'expenses',
+                      label: `Operating Expenses & Exchange Rates`,
+                    },
+                  ].map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => setFinTab(t.id as any)}
+                      className={`px-4 py-2 rounded-xl font-bold transition ${
+                        finTab === t.id
+                          ? 'bg-[#0B1F3A] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => exportAccountantFinancePackExcel(state)}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold inline-flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Export Accountant Excel Pack (.xlsx)
+                </button>
               </div>
 
               {finTab === 'overview' && (
@@ -4046,6 +4360,10 @@ export default function KiaIsmsApp() {
                   </div>
                 </div>
               )}
+
+              {finTab === 'milestones-agents' && (
+                <CommissionsAndMilestonesPanel state={state} onAction={dispatchAction} />
+              )}
             </div>
           )}
 
@@ -4123,9 +4441,27 @@ export default function KiaIsmsApp() {
           {activeNav === 'reports' && (
             <div className="space-y-6 text-xs">
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                <h3 className="font-bold text-sm text-slate-900">
-                  Revenue & Receivables Breakdown by Service Line
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-bold text-sm text-slate-900">
+                    Revenue &amp; Receivables Breakdown by Service Line
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => exportClientsRegisterExcel(state.clients)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-50 font-bold inline-flex items-center gap-1.5"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-blue-700" />
+                      Export Clients Register (.xlsx)
+                    </button>
+                    <button
+                      onClick={() => exportAccountantFinancePackExcel(state)}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold inline-flex items-center gap-1.5"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      Export Full Accountant Pack (.xlsx)
+                    </button>
+                  </div>
+                </div>
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
@@ -4181,6 +4517,9 @@ export default function KiaIsmsApp() {
              ================================================================ */}
           {activeNav === 'settings-admin' && (
             <div className="space-y-6 text-xs">
+              {/* Pillar 2: travels.kiastartupconsult.com Live Integration Bridge APIs */}
+              <WebsiteBridgePanel state={state} onAction={dispatchAction} mode="developer" />
+
               {/* Production Master Data Status & Purge */}
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4634,6 +4973,15 @@ export default function KiaIsmsApp() {
         <PrintableDocumentModal
           doc={printableDoc}
           onClose={() => setPrintableDoc(null)}
+        />
+      )}
+
+      {/* Pillar 1: Batch Auto-Shortlist & Branded Employer Dossier Modal */}
+      {shortlistOpportunity && (
+        <BatchShortlistModal
+          opportunity={shortlistOpportunity}
+          onClose={() => setShortlistOpportunity(null)}
+          onAction={dispatchAction}
         />
       )}
     </div>
