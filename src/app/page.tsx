@@ -2190,11 +2190,11 @@ export default function KiaIsmsApp() {
                                   : 'Program / Stipend'}
                               </td>
                               <td className="py-3 px-4 text-slate-600">
-                                Age: {j.min_age ?? 18}–{j.max_age ?? 50} • Edu:{' '}
-                                {j.education_required || 'Any'} • Exp:{' '}
-                                {j.min_experience_years ?? 0}y
+                                Age: {j.minimum_age ?? 18}–{j.maximum_age ?? 50} • Edu:{' '}
+                                {j.education_requirement || 'Any'} • Exp:{' '}
+                                {j.years_experience_required ?? 0}y
                                 {j.license_required
-                                  ? ` • Lic: ${j.license_type_required || 'Req'}`
+                                  ? ` • Lic: ${j.license_type || 'Req'}`
                                   : ''}
                               </td>
                               <td className="py-3 px-4">
@@ -2208,7 +2208,7 @@ export default function KiaIsmsApp() {
                                     Find Best Candidates
                                   </button>
                                   <select
-                                    value={j.opportunity_status || 'Open'}
+                                    value={j.opportunity_status || 'ACTIVE'}
                                     onChange={(e) =>
                                       dispatchAction('TOGGLE_JOB_STATUS', {
                                         job_id: j.id,
@@ -2216,16 +2216,17 @@ export default function KiaIsmsApp() {
                                       })
                                     }
                                     className={`rounded-lg border px-2 py-1 text-xs font-bold ${
-                                      j.opportunity_status === 'Open'
+                                      j.opportunity_status === 'ACTIVE'
                                         ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                                        : j.opportunity_status === 'On Hold'
+                                        : j.opportunity_status === 'ON HOLD'
                                         ? 'bg-amber-50 border-amber-300 text-amber-800'
                                         : 'bg-slate-100 border-slate-300 text-slate-700'
                                     }`}
                                   >
-                                    <option value="Open">Open</option>
-                                    <option value="On Hold">On Hold</option>
-                                    <option value="Closed">Closed</option>
+                                    <option value="ACTIVE">ACTIVE</option>
+                                    <option value="ON HOLD">ON HOLD</option>
+                                    <option value="FILLED">FILLED</option>
+                                    <option value="EXPIRED">EXPIRED</option>
                                   </select>
                                 </div>
                               </td>

@@ -21,13 +21,16 @@ export async function GET() {
     const db = await getDb();
     const [jobsRes, studyRes] = await Promise.all([
       db.query<any>(
-        `SELECT reference_code, country, city, job_title, sector, role_description,
-                gender_requirement, min_age, max_age, education_required,
-                min_experience_years, license_required, license_type_required,
-                salary_minimum, salary_maximum, salary_currency,
-                food_provided, accommodation_provided, opportunity_status
+        `SELECT reference_code, country, city, employer_name, job_title, sector,
+                job_description, employment_type, gender_requirement,
+                minimum_age, maximum_age, education_requirement,
+                experience_required_type, years_experience_required,
+                license_required, license_type, pcc_required,
+                salary_minimum, salary_maximum, salary_currency, salary_period,
+                food_provided, accommodation_provided, transportation_provided,
+                medical_insurance, contract_duration, opportunity_status
          FROM job_opportunities
-         WHERE opportunity_status = 'Open' AND verification_status = 'Verified'
+         WHERE opportunity_status = 'ACTIVE' AND verification_status = 'Verified'
          ORDER BY reference_code ASC`
       ),
       db.query<any>(
@@ -54,8 +57,9 @@ export async function GET() {
       { status: 200, headers: CORS_HEADERS }
     );
   } catch (err: any) {
+    console.error('[GET /api/public/catalog] Error:', err);
     return NextResponse.json(
-      { ok: false, error: err?.message || 'Failed to load public catalog.' },
+      { ok: false, error: 'Unable to load catalog at this time.' },
       { status: 500, headers: CORS_HEADERS }
     );
   }

@@ -21,7 +21,13 @@ declare global {
 }
 
 export function normalizePhone(phone: string): string {
-  const digits = (phone || '').replace(/\D/g, '');
+  let digits = (phone || '').replace(/\D/g, '');
+  if (digits.startsWith('00233')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('2330') && digits.length === 13) {
+    return digits.slice(3);
+  }
   if (digits.startsWith('233') && digits.length === 12) {
     return '0' + digits.slice(3);
   }

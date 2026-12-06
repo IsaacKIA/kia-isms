@@ -54,9 +54,14 @@ export async function POST(req: NextRequest) {
       { status: 201, headers: CORS_HEADERS }
     );
   } catch (err: any) {
+    console.error('[POST /api/public/leads] Error:', err);
+    const isValidation = err?.message?.includes('required');
     return NextResponse.json(
-      { ok: false, error: err?.message || 'Failed to submit inquiry.' },
-      { status: 400, headers: CORS_HEADERS }
+      {
+        ok: false,
+        error: isValidation ? err.message : 'Unable to submit inquiry at this time.',
+      },
+      { status: isValidation ? 400 : 500, headers: CORS_HEADERS }
     );
   }
 }

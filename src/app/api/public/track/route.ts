@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
     const [casesRes, docsRes, paymentsRes, milestonesRes] = await Promise.all([
       db.query<any>(
         `SELECT sc.reference_code, sc.service_type, sc.country, sc.destination_summary,
-                sc.case_status, sc.workflow_stage, sc.next_action, sc.next_action_date,
+                sc.case_status, sc.workflow_stage, sc.next_action, sc.next_action_date, sc.updated_at,
                 COALESCE((SELECT SUM(i.total_amount_ghs) FROM invoices i WHERE i.service_case_id = sc.id AND i.document_kind = 'INVOICE' AND i.status <> 'VOID'), sc.quoted_amount_ghs) AS total_billed_ghs,
                 COALESCE((SELECT SUM(p.amount_ghs) FROM payments p WHERE p.service_case_id = sc.id AND p.payment_status = 'PAID'), 0) AS total_paid_ghs
          FROM service_cases sc
@@ -104,8 +104,9 @@ export async function POST(req: NextRequest) {
       { status: 200, headers: CORS_HEADERS }
     );
   } catch (err: any) {
+    console.error('[POST /api/public/track] Error:', err);
     return NextResponse.json(
-      { ok: false, error: err?.message || 'Status lookup failed.' },
+      { ok: false, error: 'Unable to look up case status at this time.' },
       { status: 500, headers: CORS_HEADERS }
     );
   }

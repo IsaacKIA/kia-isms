@@ -3128,14 +3128,14 @@ export async function createJobOpportunity(
 
   await db.query(
     `INSERT INTO job_opportunities (
-      id, reference_code, legacy_id, country, city, partner_id, employer_name, partner_agency,
-      job_title, sector, role_description, gender_requirement, min_age, max_age,
-      education_required, experience_type, min_experience_years,
-      license_required, license_type_required, pcc_required,
+      id, reference_code, legacy_id, country, city, partner_id, employer_name, recruitment_partner,
+      job_title, sector, job_description, gender_requirement, minimum_age, maximum_age,
+      education_requirement, experience_required_type, years_experience_required,
+      license_required, license_type, pcc_required,
       salary_minimum, salary_maximum, salary_currency,
       food_provided, accommodation_provided, verification_status, opportunity_status, notes
     ) VALUES (
-      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'Open',$27
+      $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'ACTIVE',$27
     )`,
     [
       jobId,
@@ -3163,7 +3163,7 @@ export async function createJobOpportunity(
       (input.salary_currency || 'AED').toUpperCase(),
       Boolean(input.food_provided),
       Boolean(input.accommodation_provided),
-      input.verification_status || 'Verified',
+      input.verification_status === 'Rejected' ? 'Unverified' : input.verification_status || 'Verified',
       input.notes?.trim() || null,
     ]
   );
@@ -3198,8 +3198,8 @@ export async function updateJobOpportunity(
     salary_minimum: number;
     salary_maximum?: number;
     salary_currency: string;
-    opportunity_status?: 'Open' | 'Closed' | 'On Hold' | 'Expired';
-    verification_status?: 'Pending' | 'Verified' | 'Rejected';
+    opportunity_status?: 'ACTIVE' | 'FILLED' | 'EXPIRED' | 'ON HOLD' | 'CANCELLED';
+    verification_status?: 'Pending' | 'Verified' | 'Unverified';
     notes?: string;
   }
 ) {
@@ -3214,12 +3214,12 @@ export async function updateJobOpportunity(
          city = $4,
          sector = $5,
          gender_requirement = $6,
-         min_age = $7,
-         max_age = $8,
-         education_required = $9,
-         min_experience_years = $10,
+         minimum_age = $7,
+         maximum_age = $8,
+         education_requirement = $9,
+         years_experience_required = $10,
          license_required = $11,
-         license_type_required = $12,
+         license_type = $12,
          salary_minimum = $13,
          salary_maximum = $14,
          salary_currency = $15,
@@ -3264,14 +3264,25 @@ export async function updateJobOpportunity(
 
 export async function toggleJobOpportunityStatus(
   actor: AuthenticatedActor,
-  payload: { job_id: string; opportunity_status: 'Open' | 'Closed' | 'On Hold' | 'Expired' }
+  payload: { job_id: string; opportunity_status: string }
 ) {
   assertPermission(actor, 'MANAGE_WORK_ABROAD');
   const db = await getDb();
 
+  const statusMap: Record<string, string> = {
+    OPEN: 'ACTIVE',
+    ACTIVE: 'ACTIVE',
+    'ON HOLD': 'ON HOLD',
+    CLOSED: 'FILLED',
+    FILLED: 'FILLED',
+    EXPIRED: 'EXPIRED',
+    CANCELLED: 'CANCELLED',
+  };
+  const normalizedStatus = statusMap[(payload.opportunity_status || '').toUpperCase()] || 'ACTIVE';
+
   await db.query(
     `UPDATE job_opportunities SET opportunity_status = $1, updated_at = NOW() WHERE id = $2`,
-    [payload.opportunity_status, payload.job_id]
+    [normalizedStatus, payload.job_id]
   );
 
   await writeAuditLog(
@@ -3279,10 +3290,10 @@ export async function toggleJobOpportunityStatus(
     'JOB_STATUS_CHANGED',
     'JOB_OPPORTUNITY',
     payload.job_id,
-    `Changed job opportunity ${payload.job_id} status to ${payload.opportunity_status}`
+    `Changed job opportunity ${payload.job_id} status to ${normalizedStatus}`
   );
 
-  return { job_id: payload.job_id, opportunity_status: payload.opportunity_status };
+  return { job_id: payload.job_id, opportunity_status: normalizedStatus };
 }
 
 export async function reversePayment(
